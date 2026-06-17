@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pi Quest: The Arcane Code</title>
+    <!-- Include Phaser 3 Game Engine -->
+    <script src="https://jsdelivr.net"></script>
+    <!-- Include Pi Network Sandbox/Production Frontend SDK -->
+    <script src="https://minepi.com"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1a1525; /* Thematic deep purple background */
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        #game-container {
+            box-shadow: 0px 0px 20px rgba(0, 0, 0, 0.8);
+            border: 4px solid #ffd700; /* Gold border matching our 16-bit aesthetic */
+            border-radius: 8px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container"></div>
+
+<script>
+// --- PI NETWORK SDK INTEGRATION ---
+// This initializes your game within the Pi Browser utility
+try {
+    Pi.init({ version: "2.0", sandbox: true }); // Switch sandbox to false for mainnet launch
+    console.log("Pi SDK Initialized successfully.");
+} catch (e) {
+    console.warn("Pi SDK failed to load. Running in standalone browser mode.", e);
+}
+
+// --- PHASER 3 GAME ARCHITECTURE ---
+const config = {
+    type: Phaser.AUTO,
+    width: 450,         // Target mobile aspect ratio layout
+    height: 800,
+    parent: 'game-container',
+    physics: {
+        default: 'arcade',
+        arcade: {
+            gravity: { y: 1000 }, // Gravity set for dynamic jumping mechanics
+            debug: false
+        }
+    },
+    scene: {
+        preload: preload,
+        create: create,
+        update: update
+    }
+};
+
+const game = new Phaser.Game(config);
+
+// Global State Variables
+let player;
+let cursors;
+let platforms;
+let piTokens;
+let hazards;
+let score = 0;
+let piBalance = 1250; // Matching your asset sheet balance
+let scoreText;
+let piText;
+let bgFar, bgMid, bgClose;
+let particleEmitter;
+let isGameOver = false;
+
+function preload() {
+    // Since images are external assets, we generate 16-bit procedural canvas textures
+    // This guarantees the code runs immediately out of the box without broken asset paths!
+    
+    // 1. Create Player Texture (Mage Arcane Costume - Purple)
+    let pCanvas = this.textures.createCanvas('player', 32, 48);
+    let ctx = pCanvas.context;
+    ctx.fillStyle = '#6a0dad'; ctx.fillRect(0, 16, 32, 32); // Purple Robe
+    ctx.fillStyle = '#ffd700'; ctx.fillRect(8, 20, 16, 8);   // Gold Pi Crest
+    ctx.fillStyle = '#ffdbac'; ctx.fillRect(8, 4, 16, 12);  // Face Skin
+    ctx.fillStyle = '#333333'; ctx.fillRect(4, 0, 24, 6);   // Hair/Hood
+    pCanvas.refresh();
+
+    // 2. Create Platform Texture (Ancient Temple Brick Work)
+    let platCanvas = this.textures.createCanvas('brick-platform', 120, 20);
+    let pCtx = platCanvas.context;
+    pCtx.fillStyle = '#5c5346'; pCtx.fillRect(0, 0, 120, 20); // Base Stone Gray
+    pCtx.strokeStyle = '#3a332a'; pCtx.lineWidth = 2;
+    for(let i=0; i<120; i+=30) pCtx.strokeRect(i, 0, 30, 20); // 16-bit Brick Grid Lines
+    platCanvas.refresh();
+
+    // 3. Create Pi Crypto Token Texture (Gold Circle with π)
+    let coinCanvas = this.textures.createCanvas('pi-token', 24, 24);
+    let cCtx = coinCanvas.context;
+    cCtx.fillStyle = '#ffd700'; cCtx.beginPath(); cCtx.arc(12, 12, 11, 0, Math.PI*2); cCtx.fill(); // Gold Coin
+    cCtx.fillStyle = '#b8860b'; cCtx.font = 'bold 16px Courier'; cCtx.fillText('π', 6, 17); // Pi Symbol
+    coinCanvas.refresh();
+
+    // 4. Create Hazard Texture (Spikes)
+    let spikeCanvas = this.textures.createCanvas('spike-hazard', 40, 20);
+    let sCtx = spikeCanvas.context;
+    sCtx.fillStyle = '#8b0000'; // Dark Crimson Red
+    for(let i=0; i<40; i+=10) {
+        sCtx.beginPath(); sCtx.moveTo(i, 20); sCtx.lineTo(i+5, 0); sCtx.lineTo(i+10, 20); sCtx.fill();
+    }
+    spikeCanvas.refresh();
+}
+
+function create() {
+    isGameOver = false;
+    score = 0;
+
+    // --- PROCEDURAL 16-BIT PARALLAX BACKGROUND LAYERS ---
+    // Deep Celestial Backing
+    bgFar = this.add.graphics();
+    bgFar.fillGradientStyle(0x110d1a, 0x110d1a, 0x221a33, 0x221a33, 1);
+    bgFar.fillRect(0, 0, 450, 800).setScrollFactor(0);
+
+    // Ancient Temple Mid-Ground Pillars
+    bgMid = this.add.graphics();
+    bgMid.fillStyle(0x2d2538, 0.4);
+    for (let i = 0; i < 450; i += 90) {
+        bgMid.fillRect(i + 20, 0, 40, 800);
+    }
+    bgMid.setScrollFactor(0);
+
+    // --- PHYSICAL LEVEL OBJECTS ---
+    platforms = this.physics.add.staticGroup();
+    piTokens = this.physics.add.group();
+    hazards = this.physics.add.group();
+
+    // Starter baseline platforms
+    platforms.create(225, 750, 'brick-platform').setScale(4, 1).refreshBody(); // Ground floor
+    
+    // Generate modular layout stacks dynamically ascending upwards
+    for (let i = 0; i < 15; i++) {
+        let x = Phaser.Math.Between(50, 400);
+        let y = 600 - (i * 130);
+        
+        let plat = platforms.create(x, y, 'brick-platform');
+        
+        // Spawn Collectible Golden Pi Tokens above platforms
+        if (Phaser.Math.Between(0, 100) > 30) {
+            piTokens.create(x, y - 40, 'pi-token');
+        }
+        // Spawn Spikes randomly to force scrolling maneuvers
+        if (i > 2 && Phaser.Math.Between(0, 100) < 40) {
+            let spike = hazards.create(Phaser.Math.Between(x - 40, x + 40), y - 20, 'spike-hazard');
+            spike.body.setAllowGravity(false);
+        }
+    }
+
+    // --- PLAYER INITIALIZATION ---
+    player = this.physics.add.sprite(225, 650, 'player');
+    player.setCollideWorldBounds(false); // Let player fall past bottom frame for game over trigger
+    player.setBounce(0.1);
+
+    // --- SPARK AND DUST JUMP PARTICLES ---
+    let particles = this.add.particles(0, 0, 'pi-token', {
+        scale: { start: 0.3, end: 0 },
+        speed: 100,
+        lifespan: 300,
+        frequency: -1, // Do not emit automatically, fire programmatically on jump
+        blendMode: 'ADD'
+    });
+    particleEmitter = particles;
+
+    // --- COLLISION LOGIC ---
+    this.physics.add.collider(player, platforms);
+    this.physics.add.collider(piTokens, platforms);
+    
+    // Overlap checks for collectibles and hazards
+    this.physics.add.overlap(player, piTokens, collectPiToken, null, this);
+    this.physics.add.overlap(player, hazards, hitHazard, null, this);
+
+    // --- USER INTERFACE (HUD Overlay) ---
+    // Custom deep purple UI banners matching mockup schematics
+    let hudBg = this.add.graphics();
+    hudBg.fillStyle(0x231b30, 0.85);
+    hudBg.fillRect(0, 0, 450, 70).setScrollFactor(0).setDepth(10);
+    hudBg.lineStyle(3, 0xffd700, 1);
+    hudBg.strokeRect(0, 0, 450, 70).setScrollFactor(0).setDepth(10);
+
+    scoreText = this.add.text(20, 22, 'SCORE: 000000', { font: 'bold 18px "Courier New"', fill: '#ffffff' }).setScrollFactor(0).setDepth(11);
+    piText = this.add.text(280, 22, '𝝿 Balance: ' + piBalance, { font: 'bold 18px "Courier New"', fill: '#ffd700' }).setScrollFactor(0).setDepth(11);
+
+    // --- CAMERA ENGINE CONTEXT ---
+    // Smooth vertical tracking setup targeting character elevation
+    this.cameras.main.setBounds(0, -10000, 450, 10800);
+    this.cameras.main.startFollow(player, true, 0, 0.1, 0, 150);
+
+    // Mobile input configurations & Keyboard fallback
+    cursors = this.input.keyboard.createCursorKeys();
+    
+    // Enable seamless touch input navigation for Pi Browser users
+    this.input.on('pointerdown', (pointer) => {
+        if (isGameOver) return;
+        if (pointer.x < 225) {
+            player.setVelocityX(-260); // Slide Left
+        } else {
+            player.setVelocityX(260);  // Slide Right
+        }
+        
+        if (player.body.touching.down) {
+            player.setVelocityY(-620); // Jump
+            particleEmitter.emitParticleAt(player.x, player.y + 20, 8);
+        }
+    });
+}
+
+function update() {
+    if (isGameOver) return;
+
+    // --- KEYBOARD REFINEMENTS ---
+    if (cursors.left.isDown) {
+        player.setVelocityX(-260);
+    } else if (cursors.right.isDown) {
+        player.setVelocityX(260);
+    } else if (this.input.pointer1.isDown === false) {
+        player.setVelocityX(0); // Friction decay
+    }
+
+    if ((cursors.up.isDown || cursors.space.isDown) && player.body.touching.down) {
+        player.setVelocityY(-620);
+        particleEmitter.emitParticleAt(player.x, player.y + 20, 8);
+    }
+
+    // --- ENGINE SCROLL SCORE CALCULATION ---
+    // Tracks maximum vertical ascension height achieved
+    let currentHeightScore = Math.max(0, Math.floor((650 - player.y) / 10));
+    if (currentHeightScore > score) {
+        score = currentHeightScore;
+        let scoreString = '' + score;
+        while (scoreString.length < 6) scoreString = '0' + scoreString;
+        scoreText.setText('SCORE: ' + scoreString);
+    }
+
+    // --- PARALLAX MOTOR EFFECTS ---
+    bgMid.y = this.cameras.main.scrollY * 0.3; // Moves slower to generate depth field mechanics
+
+    // --- FAIL-SAFE ENGINE: BOTTOM DEATH PIT CHECK ---
+    if (player.y > this.cameras.main.scrollY + 850) {
+        triggerGameOver.call(this);
+    }
+}
+
+// --- ITEM REWARD INTERNALS ---
+function collectPiToken(player, token) {
+    token.disableBody(true, true);
+    piBalance += 10;
+    piText.setText('𝝿 Balance: ' + piBalance);
+    
+    // Spark animation burst sequence
+    particleEmitter.emitParticleAt(token.x, token.y, 12);
+}
+
+// --- CRITICAL DAMAGE CAPTURE ---
+function hitHazard(player, hazard) {
+    triggerGameOver.call(this);
+}
+
+// --- MODULAR GAME OVER POP-UP MENU ---
+function triggerGameOver() {
+    isGameOver = true;
+    player.setVelocity(0, 0);
+    player.setTint(0xff0000); // Dead character damage wash
+
